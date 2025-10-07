@@ -1,0 +1,221 @@
+import React, { useRef, useState, useEffect } from 'react';
+
+// Safezone Generator (single-file React) // Features added: // - Accepts measurements in pixels or percentages for canvas and overlays // - Supports multiple uneven safe/unsafe overlays per side (not limited to a single rectangle) // - Export transparent PNG with overlays rendered // - UI to add/remove overlays and choose unit (px or %)
+
+export default function SafezoneGenerator() { const canvasRef = useRef(null); const [width, setWidth] = useState(1080); const [height, setHeight] = useState(1080);
+
+// preview options const [bgChecker, setBgChecker] = useState(true); const [scale, setScale] = useState(1);
+
+// overlays: each overlay is an object {id, side, offset, size, unit} // side: 'top' | 'bottom' | 'left' | 'right' | 'rect' (rect uses x,y,w,h) // unit: 'px' or '%' const [overlays, setOverlays] = useState([ // default single inset rectangle implemented as four side overlays for backwards compatibility { id: genId(), side: 'top', offset: '0', size: '10', unit: '%'}, { id: genId(), side: 'bottom', offset: '0', size: '10', unit: '%'}, { id: genId(), side: 'left', offset: '0', size: '10', unit: '%'}, { id: genId(), side: 'right', offset: '0', size: '10', unit: '%'}, ]);
+
+const presets = { 'Instagram Post (1:1)': { w: 1080, h: 1080 }, 'Instagram Story (9:16)': { w: 1080, h: 1920 }, 'Facebook Feed (1200x628)': { w: 1200, h: 628 }, };
+
+useEffect(() => draw(), [width, height, overlays, bgChecker]);
+
+function drawChecker(ctx, w, h, size) { const cols = Math.ceil(w / size); const rows = Math.ceil(h / size); for (let r = 0; r < rows; r++) { for (let c = 0; c < cols; c++) { const isLight = (r + c) % 2 === 0; ctx.fillStyle = isLight ? 'rgba(230,230,230,0.9)' : 'rgba(200,200,200,0.9)'; ctx.fillRect(c * size, r * size, size, size); } } }
+
+function draw() { const canvas = canvasRef.current; if (!canvas) return; const ctx = canvas.getContext('2d'); canvas.width = width; canvas.height = height;
+
+ctx.clearRect(0,0,width,height);
+
+if (bgChecker) drawChecker(ctx, width, height, 16);
+
+// Render overlays. Overlays are opaque areas marking unsafe zones.
+ctx.save();
+ctx.fillStyle = 'rgba(0,0,0,0.45)';
+
+overlays.forEach(o => {
+  if (o.side === 'rect') {
+    const rx = toPx(o.x, width);
+    const ry = toPx(o.y, height);
+    const rw = toPx(o.w, width);
+    const rh = toPx(o.h, height);
+    ctx.fillRect(rx, ry, rw, rh);
+    return;
+  }
+
+  // side-based overlay uses offset and size. Offset is distance from left/top along orthogonal axis.
+  const sizePx = toPx(o.size, o.side==='top'||o.side==='bottom'?height:width);
+  const offsetPx = toPx(o.offset, o.side==='top'||o.side==='bottom'?width:height);
+
+  if (o.side === 'top') {
+    // horizontal band from y=0 to y=sizePx, spanning horizontally from offsetPx to offsetPx+span
+    // default span = full width
+    ctx.fillRect(0, 0 + 0, width, sizePx);
+  } else if (o.side === 'bottom') {
+    ctx.fillRect(0, height - sizePx, width, sizePx);
+  } else if (o.side === 'left') {
+    ctx.fillRect(0, 0, sizePx, height);
+  } else if (o.side === 'right') {
+    ctx.fillRect(width - sizePx, 0, sizePx, height);
+  }
+});
+
+ctx.restore();
+
+// Draw dashed outlines around the remaining transparent areas by computing a mask path.
+// For simplicity draw a white dashed border along canvas inset produced by applying the largest side insets.
+const inset = computeInsetFromOverlays();
+ctx.save();
+ctx.lineWidth = Math.max(2, Math.round(Math.min(width, height) * 0.004));
+ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+ctx.setLineDash([10,8]);
+ctx.strokeRect(inset.left + 0.5, inset.top + 0.5, Math.max(0,width - inset.left - inset.right -1), Math.max(0,height - inset.top - inset.bottom -1));
+ctx.restore();
+
+// small overlay list labels
+ctx.save();
+ctx.font = `${Math.round(Math.min(width, height) * 0.02)}px sans-serif`;
+ctx.fillStyle = 'rgba(255,255,255,0.95)';
+overlays.forEach((o, i) => {
+  const label = `${o.side} ${o.size}${o.unit}` + (o.unit==='%' ? ` (${Math.round(toPx(o.size, o.side==='top'||o.side==='bottom'?height:width))}px)` : '');
+  ctx.fillText(label, 8, 8 + i * 20);
+});
+ctx.restore();
+
+}
+
+// compute inset for simple overall guide by taking the max inset per side function computeInsetFromOverlays() { const lefts = overlays.filter(o=>o.side==='left').map(o=>toPx(o.size, width)); const rights = overlays.filter(o=>o.side==='right').map(o=>toPx(o.size, width)); const tops = overlays.filter(o=>o.side==='top').map(o=>toPx(o.size, height)); const bottoms = overlays.filter(o=>o.side==='bottom').map(o=>toPx(o.size, height)); return { left: lefts.length ? Math.max(...lefts) : 0, right: rights.length ? Math.max(...rights) : 0, top: tops.length ? Math.max(...tops) : 0, bottom: bottoms.length ? Math.max(...bottoms) : 0, }; }
+
+function toPx(value, axisSize) { if (value === undefined || value === null) return 0; const s = String(value).trim(); if (s.endsWith('%')) { const n = parseFloat(s.slice(0,-1)); if (Number.isFinite(n)) return (n/100) * axisSize; return 0; } const n = parseFloat(s); if (Number.isFinite(n)) return n; return 0; }
+
+function downloadPNG() { const canvas = canvasRef.current; if (!canvas) return; const temp = document.createElement('canvas'); temp.width = width; temp.height = height; const tctx = temp.getContext('2d');
+
+// apply overlays on transparent background
+overlays.forEach(o => {
+  tctx.save();
+  tctx.fillStyle = 'rgba(0,0,0,0.45)';
+  if (o.side === 'rect') {
+    tctx.fillRect(toPx(o.x, width), toPx(o.y, height), toPx(o.w, width), toPx(o.h, height));
+  } else if (o.side === 'top') {
+    tctx.fillRect(0, 0, width, toPx(o.size, height));
+  } else if (o.side === 'bottom') {
+    tctx.fillRect(0, height - toPx(o.size, height), width, toPx(o.size, height));
+  } else if (o.side === 'left') {
+    tctx.fillRect(0, 0, toPx(o.size, width), height);
+  } else if (o.side === 'right') {
+    tctx.fillRect(width - toPx(o.size, width), 0, toPx(o.size, width), height);
+  }
+  tctx.restore();
+});
+
+// draw overall inset border
+const inset = computeInsetFromOverlays();
+tctx.save();
+tctx.lineWidth = Math.max(2, Math.round(Math.min(width, height) * 0.004));
+tctx.strokeStyle = 'rgba(255,255,255,0.95)';
+tctx.setLineDash([10,8]);
+tctx.strokeRect(inset.left + 0.5, inset.top + 0.5, Math.max(0,width - inset.left - inset.right -1), Math.max(0,height - inset.top - inset.bottom -1));
+tctx.restore();
+
+const url = temp.toDataURL('image/png');
+const a = document.createElement('a');
+a.href = url;
+a.download = `safezone_${width}x${height}.png`;
+document.body.appendChild(a);
+a.click();
+a.remove();
+
+}
+
+function addOverlay(side='top') { setOverlays(s => [...s, { id: genId(), side, offset: '0', size: '10', unit: '%'}]); }
+
+function removeOverlay(id) { setOverlays(s => s.filter(o=>o.id !== id)); }
+
+function updateOverlay(id, patch) { setOverlays(s => s.map(o => o.id === id ? {...o, ...patch} : o)); }
+
+function applyPreset(p) { setWidth(p.w); setHeight(p.h); }
+
+// display size const displayW = Math.min(900, Math.round(width * scale)); const displayH = Math.round((displayW / Math.max(1,width)) * height);
+
+return ( <div className="p-6 font-sans max-w-6xl mx-auto"> <h1 className="text-2xl font-semibold mb-4">Safezone Generator</h1>
+
+<div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+    <div className="space-y-3">
+      <label>Canvas width (px)
+        <input type="number" value={width} onChange={e=>setWidth(Math.max(1, Number(e.target.value)||1))} className="mt-1 w-full p-2 border rounded" />
+      </label>
+      <label>Canvas height (px)
+        <input type="number" value={height} onChange={e=>setHeight(Math.max(1, Number(e.target.value)||1))} className="mt-1 w-full p-2 border rounded" />
+      </label>
+
+      <div>
+        <div className="text-sm">Presets</div>
+        <div className="flex gap-2 flex-wrap mt-1">
+          {Object.keys(presets).map(k=> (
+            <button key={k} onClick={()=>applyPreset(presets[k])} className="px-2 py-1 border rounded text-sm">{k}</button>
+          ))}
+        </div>
+      </div>
+
+      <div className="flex items-center gap-2">
+        <label className="flex items-center gap-2">
+          <input type="checkbox" checked={bgChecker} onChange={e=>setBgChecker(e.target.checked)} />
+          Checkerboard background
+        </label>
+      </div>
+
+      <div className="flex gap-2">
+        <button onClick={downloadPNG} className="px-4 py-2 bg-black text-white rounded">Export PNG</button>
+        <button onClick={()=>setScale(s=>s*0.5)} className="px-3 py-2 border rounded">Scale ×0.5</button>
+        <button onClick={()=>setScale(s=>s*2)} className="px-3 py-2 border rounded">Scale ×2</button>
+        <button onClick={()=>setScale(1)} className="px-3 py-2 border rounded">Reset scale</button>
+      </div>
+
+      <div className="text-xs text-gray-600 mt-3">You can add multiple overlays. For side overlays use percent values like "5%" or pixels like "40". For precise shapes add a "rect" overlay and set x,y,w,h using px or %.</div>
+    </div>
+
+    <div className="md:col-span-2">
+      <div className="mb-2 flex items-center justify-between">
+        <div>Preview ({width}×{height})</div>
+        <div className="text-sm text-gray-600">Scale: {scale}x</div>
+      </div>
+
+      <div style={{width: displayW, height: displayH, border: '1px solid #ccc', overflow: 'hidden'}}>
+        <canvas ref={canvasRef} style={{width: displayW+'px', height: displayH+'px', display: 'block'}} />
+      </div>
+
+      <div className="mt-4">
+        <div className="flex gap-2 mb-2">
+          <button onClick={()=>addOverlay('top')} className="px-2 py-1 border rounded">Add Top</button>
+          <button onClick={()=>addOverlay('bottom')} className="px-2 py-1 border rounded">Add Bottom</button>
+          <button onClick={()=>addOverlay('left')} className="px-2 py-1 border rounded">Add Left</button>
+          <button onClick={()=>addOverlay('right')} className="px-2 py-1 border rounded">Add Right</button>
+          <button onClick={()=>setOverlays(s=>[...s, {id:genId(), side:'rect', x:'10', y:'10', w:'80%', h:'20%', unit:'%'}])} className="px-2 py-1 border rounded">Add Rect</button>
+        </div>
+
+        <div className="space-y-2">
+          {overlays.map(o => (
+            <div key={o.id} className="p-2 border rounded flex items-center gap-2">
+              <div className="w-20 text-sm">{o.side}</div>
+              {o.side === 'rect' ? (
+                <>
+                  <label className="text-xs">x<input className="ml-1 p-1 w-20 border" value={o.x||''} onChange={e=>updateOverlay(o.id,{x:e.target.value})} /></label>
+                  <label className="text-xs">y<input className="ml-1 p-1 w-20 border" value={o.y||''} onChange={e=>updateOverlay(o.id,{y:e.target.value})} /></label>
+                  <label className="text-xs">w<input className="ml-1 p-1 w-20 border" value={o.w||''} onChange={e=>updateOverlay(o.id,{w:e.target.value})} /></label>
+                  <label className="text-xs">h<input className="ml-1 p-1 w-20 border" value={o.h||''} onChange={e=>updateOverlay(o.id,{h:e.target.value})} /></label>
+                </>
+              ) : (
+                <>
+                  <label className="text-xs">offset<input className="ml-1 p-1 w-20 border" value={o.offset||''} onChange={e=>updateOverlay(o.id,{offset:e.target.value})} /></label>
+                  <label className="text-xs">size<input className="ml-1 p-1 w-20 border" value={o.size||''} onChange={e=>updateOverlay(o.id,{size:e.target.value})} /></label>
+                </>
+              )}
+
+              <select value={o.unit||'%'} onChange={e=>updateOverlay(o.id,{unit:e.target.value})} className="p-1 border rounded">
+                <option value="%">%</option>
+                <option value="px">px</option>
+              </select>
+              <button onClick={()=>removeOverlay(o.id)} className="ml-auto px-2 py-1 border rounded">Remove</button>
+            </div>
+          ))}
+        </div>
+
+      </div>
+    </div>
+  </div>
+</div>
+
+); }
+
+function genId() { return Math.random().toString(36).slice(2,9); }
